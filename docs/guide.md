@@ -21,8 +21,9 @@ macOS 27 draws the whole menu bar as one window, so an app can no longer push ot
 
 - Hiding is per app, not per icon: an app with two icons shows or hides both.
 - A hidden icon comes back into the menu bar for as long as you use it, then hides again.
-- On macOS 27.3, the native Now Playing item disappears while icon hiding is active. The unreleased code on `main` adds a waveform next to the hot dog during playback. Clicking it briefly lifts icon hiding so the native item can return.
-- The interface is private, so a macOS update can break it. If it's missing, the icons simply stay visible.
+- On macOS 27.3, the native Now Playing item disappears while icon hiding is active. Since 1.1.0, a waveform appears next to the hot dog during playback. Clicking it briefly lifts icon hiding so the native item can return.
+- On macOS 27.0.1, icon hiding also hid Apple's microphone indicator in a test (November 2026). On 27.3 the indicator stays visible.
+- The interface is private, so a macOS update can break it. If it's missing, the icons simply stay visible. macOS 26 doesn't have it: there the app opens, but nothing is hidden.
 - Quitting the app brings every icon back.
 
 ## Uninstall

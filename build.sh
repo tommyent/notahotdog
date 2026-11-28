@@ -12,6 +12,13 @@ APP="build.noindex/Not A Hot Dog.app"  # .noindex: Spotlight/Raycast only see th
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN/NotAHotDog" "$APP/Contents/MacOS/"
 strip -S "$APP/Contents/MacOS/NotAHotDog"  # the debug symbols name the build folder's full path
+# SwiftPM stamps the deployment target as the SDK, and macOS keeps an app linked against an older SDK on that
+# SDK's behavior; record the SDK actually used, as Pulse's scripts/stamp-sdk.sh does.
+MINOS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)"
+SDK="$(xcrun --sdk macosx --show-sdk-version)"
+xcrun vtool -set-build-version macos "$MINOS" "$SDK" -replace -output "$APP/Contents/MacOS/NotAHotDog" "$APP/Contents/MacOS/NotAHotDog"
+[[ "$(xcrun vtool -show-build "$APP/Contents/MacOS/NotAHotDog" | awk '$1 == "minos" || $1 == "sdk" { printf "%s ", $2 }')" == "$MINOS $SDK " ]] \
+    || { print -u2 "Build version is not macOS $MINOS with SDK $SDK"; exit 1 }
 cp Info.plist "$APP/Contents/"
 # Assets.car carries the Icon Composer icon macOS draws (light, dark, tinted). Absolute paths: actool's icon export
 # helper outlives the call and read relative ones against another project's folder.
