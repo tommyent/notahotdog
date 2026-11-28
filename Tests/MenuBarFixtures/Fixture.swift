@@ -2,11 +2,13 @@ import AppKit
 
 // Menu-only status items for testing menu bar managers.
 // The bundle ID picks the items: *.beta owns B1, anything else owns A1 and A2.
-// Each menu open and each action appends one line to /tmp/menubar-fixture-events.log:
+// Each menu open and each action appends one line to /tmp/menubar-fixture-events.log, or to the file given as
+// `--log <path>` (one per run, so runs don't mix: `open "<folder>/Audit Alpha.app" --args --log <path>`):
 // "<local ISO 8601 time> <bundle ID> <item> opened|activated".
 final class Fixture: NSObject, NSMenuDelegate {
     let bundleID = Bundle.main.bundleIdentifier ?? "?"
-    let log = URL(fileURLWithPath: "/tmp/menubar-fixture-events.log")
+    let log = CommandLine.arguments.firstIndex(of: "--log").flatMap { CommandLine.arguments.indices.contains($0 + 1) ? CommandLine.arguments[$0 + 1] : nil }
+        ?? "/tmp/menubar-fixture-events.log"
     let stamp: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -15,15 +17,13 @@ final class Fixture: NSObject, NSMenuDelegate {
     }()
     var items: [NSStatusItem] = []
 
+    /// One append-mode write per line: both fixtures write the same file, and a seek then a write let one land on the other.
     func record(_ item: String, _ event: String) {
-        let line = Data("\(stamp.string(from: Date())) \(bundleID) \(item) \(event)\n".utf8)
-        if let file = try? FileHandle(forWritingTo: log) {
-            file.seekToEndOfFile()
-            file.write(line)
-            file.closeFile()
-        } else {
-            FileManager.default.createFile(atPath: log.path, contents: line)
-        }
+        let line = "\(stamp.string(from: Date())) \(bundleID) \(item) \(event)\n"
+        let fd = open(log, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard fd >= 0 else { return }
+        _ = line.withCString { write(fd, $0, strlen($0)) }
+        close(fd)
     }
 
     func menuWillOpen(_ menu: NSMenu) { record(menu.title, "opened") }

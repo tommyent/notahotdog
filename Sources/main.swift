@@ -4,6 +4,8 @@ if CommandLine.arguments.contains("--check") {
     Task { @MainActor in
         runSelfCheck()
         await checkOwnershipSweep()
+        await checkFilingHold()
+        await checkCaptureDeadline()
         await AssessmentHide.checkLaunchAdmissions()
         exit(0)
     }
@@ -44,22 +46,37 @@ if CommandLine.arguments.contains("--dump") {
     exit(0)
 }
 
-// `--snap <dir>`: write the composite crops the drop-down would show, as PNGs.
+// `--snap <dir>`: write the composite crops the drop-down would show, as PNGs. Exits 1 if one can't be written.
 if let i = CommandLine.arguments.firstIndex(of: "--snap"), i + 1 < CommandLine.arguments.count {
-    let dir = CommandLine.arguments[i + 1]
-    let extras = extraItems()
-    let sem = DispatchSemaphore(value: 0)
-    Task {
-        for (id, img) in await captureExtrasFromMenuBar(extras, trigger: "snap") {
-            let name = extras.first { $0.id == id }?.appName ?? "\(id)"
-            let rep = NSBitmapImageRep(cgImage: img.cgImage(forProposedRect: nil, context: nil, hints: nil)!)
-            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(name.prefix(20)).png"))
-            print(name, img.size, rep.pixelsWide, rep.pixelsHigh)
-        }
-        sem.signal()
+    let dir = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true)
+    do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+        FileHandle.standardError.write(Data("snap: \(error.localizedDescription)\n".utf8))
+        exit(1)
     }
-    sem.wait()
-    exit(0)
+    let extras = extraItems()
+    Task {
+        let shots = await captureExtrasFromMenuBar(extras, trigger: "snap")
+        // Icons listed but none photographed (no Screen Recording, or no answer) is a failure too.
+        var failed = !extras.isEmpty && shots.isEmpty
+        if failed { FileHandle.standardError.write(Data("snap: \(extras.count) icons listed, none photographed\n".utf8)) }
+        for (id, img) in shots {
+            let name = extras.first { $0.id == id }?.appName ?? "Extra"
+            // The ID keeps two items with one name apart; a label can hold "/" or ":".
+            let file = dir.appendingPathComponent("\(id) \(name.prefix(20).replacingOccurrences(of: "[/:]", with: "-", options: .regularExpression)).png")
+            do {
+                guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+                else { throw CocoaError(.fileWriteUnknown) }
+                try png.write(to: file)
+                print(file.lastPathComponent, img.size, cg.width, cg.height)
+            } catch {
+                FileHandle.standardError.write(Data("snap: \(file.lastPathComponent): \(error.localizedDescription)\n".utf8))
+                failed = true
+            }
+        }
+        exit(failed ? 1 : 0)
+    }
+    dispatchMain()
 }
 
 // With debug logging on, NSLog lands here; keeps debugging possible without terminal-launching,

@@ -13,8 +13,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 cp "$BIN/NotAHotDog" "$APP/Contents/MacOS/"
 strip -S "$APP/Contents/MacOS/NotAHotDog"  # the debug symbols name the build folder's full path
 cp Info.plist "$APP/Contents/"
-# Assets.car carries the Icon Composer icon macOS draws (light, dark, tinted).
-xcrun actool Assets/AppIcon.icon --compile "$APP/Contents/Resources" --app-icon AppIcon --platform macosx \
+# Assets.car carries the Icon Composer icon macOS draws (light, dark, tinted). Absolute paths: actool's icon export
+# helper outlives the call and read relative ones against another project's folder.
+xcrun actool "$PWD/Assets/AppIcon.icon" --compile "$PWD/$APP/Contents/Resources" --app-icon AppIcon --platform macosx \
     --minimum-deployment-target "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' Info.plist)" \
     --output-partial-info-plist /dev/null > /dev/null
 cp Assets/AppIcon.icns "$APP/Contents/Resources/"  # the hand-drawn small sizes, over actool's fallback

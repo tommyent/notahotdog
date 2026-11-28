@@ -4,8 +4,10 @@ import ApplicationServices
 /// Off by default. `defaults write com.tommyent.notahotdog debugLog -bool YES`, then relaunch,
 /// logs to ~/Library/Logs/NotAHotDog.log (main.swift) and the system log.
 let debugLogging = UserDefaults.standard.bool(forKey: "debugLog")
-func debugLog(_ format: String, _ args: CVarArg...) {
-    if debugLogging { withVaList(args) { NSLogv(format, $0) } }
+/// Built only while logging is on. A message without arguments is logged as written: an icon's label can hold "%".
+func debugLog(_ format: @autoclosure () -> String, _ args: CVarArg...) {
+    guard debugLogging else { return }
+    if args.isEmpty { NSLog("%@", format()) } else { withVaList(args) { NSLogv(format(), $0) } }
 }
 
 /// Items sitting to the left of our control while everything is visible.
@@ -14,6 +16,31 @@ func hiddenWindowsLeftOfSeparator(from all: [StatusWindow], excludingPID pid: pi
     // MenuBarAgent's own extras (native overflow chevron, mic/camera indicator) can't be hidden.
     all.filter { $0.pid != pid && $0.bundleID != "com.apple.MenuBarAgent" && $0.frame.minX < separatorMinX }
         .sorted { $0.frame.minX < $1.frame.minX }
+}
+
+/// Bundles of running apps the bar listed no item for: the item may sit behind the native « (where the bar
+/// stops listing it) or not be registered yet. They stay allowed until the bar lists them and they are filed
+/// like a new launch; hidden unseen, the item would be in neither the menu bar nor the drop-down.
+func unlistedBundles(running: [(pid: pid_t, bundleID: String?)], listed: [StatusWindow]) -> Set<String> {
+    let listedPIDs = Set(listed.map(\.pid))
+    // A bundle with a listed item is filed by that item, even if a second process shares its bundle ID.
+    return Set(running.filter { !listedPIDs.contains($0.pid) }.compactMap(\.bundleID))
+        .subtracting(listed.compactMap(\.bundleID))
+}
+
+/// Hidden items with no photographed glyph yet; the drop-down shows these as their app's icon.
+func glyphsOwed(_ items: [StatusWindow], images: [CGWindowID: NSImage]) -> [StatusWindow] {
+    items.filter { images[$0.id] == nil }
+}
+
+/// The icon artwork inside an app bundle, for an item with no photographed glyph. macOS reports an older icon
+/// on a light grey plate (BlockBlock Helper on 27.3, 2026-11-12), a blank-looking tile at menu-bar size; the
+/// bundle's own .icns has no plate. nil for apps whose icon lives only in an asset catalog.
+func bundleArtwork(at bundle: URL) -> NSImage? {
+    guard let info = NSDictionary(contentsOf: bundle.appendingPathComponent("Contents/Info.plist")),
+          let name = info["CFBundleIconFile"] as? String, !name.isEmpty else { return nil }
+    let file = (name as NSString).pathExtension.isEmpty ? name + ".icns" : name
+    return NSImage(contentsOf: bundle.appendingPathComponent("Contents/Resources").appendingPathComponent(file))
 }
 
 func bundleID(forPID pid: pid_t) -> String? {
@@ -86,12 +113,38 @@ private func axPID(_ el: AXUIElement) -> pid_t {
     return pid
 }
 
-private func inMenuBarBand(_ frame: CGRect) -> Bool {
-    frame.minY >= 0 && frame.minY < 50 && frame.height > 8 && frame.height <= 50 && frame.width > 8 && frame.width < 400
+/// Each active display's bounds, in the same global top-left coordinates as AX frames.
+func activeDisplays() -> [CGRect] {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), count: UInt32 = 0
+    guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return [] }
+    return ids.prefix(Int(count)).map(CGDisplayBounds)
 }
 
-private func syntheticID(pid: pid_t, x: CGFloat) -> CGWindowID {
-    CGWindowID(truncatingIfNeeded: (Int(pid) &* 10007) &+ Int(x.rounded()))
+/// The top 50 pt of the display the frame is on: a display above or below the main one has its bar elsewhere.
+private func inMenuBarBand(_ frame: CGRect, displays: [CGRect] = activeDisplays()) -> Bool {
+    frame.height > 8 && frame.height <= 50 && frame.width > 8 && frame.width < 400
+        && displays.contains { $0.contains(CGPoint(x: frame.midX, y: frame.minY)) && frame.minY < $0.minY + 50 }
+}
+
+/// With several displays, each draws a menu bar: keep the one our control is on (the main display's when it is on
+/// several, or isn't listed), so positions are compared and photographed on one bar (the audit, 2026-11-25).
+func onControlsBar(_ items: [StatusWindow], displays: [CGRect], pid: pid_t) -> [StatusWindow] {
+    let center = { (item: StatusWindow) in CGPoint(x: item.frame.midX, y: item.frame.midY) }
+    let controls = items.filter { $0.pid == pid && $0.appName != nowPlayingLabel }
+    guard displays.count > 1 else { return items }
+    let control = controls.first(where: { displays[0].contains(center($0)) }) ?? controls.first
+    let display = control.flatMap { c in displays.first { $0.contains(center(c)) } } ?? displays[0]
+    return items.filter { display.contains(center($0)) }
+}
+
+/// y too: on displays stacked one above the other, the same item sits at the same x, and one ID dropped the other.
+private func syntheticID(pid: pid_t, x: CGFloat, y: CGFloat) -> CGWindowID {
+    CGWindowID(truncatingIfNeeded: (Int(pid) &* 10007) &+ Int(x.rounded()) &+ Int(y.rounded()) &* 7919)
+}
+
+/// Third-party icons whose owner has no bundle ID: no allowlist can show them, and no tile can reveal them.
+func unowned(_ extras: [StatusWindow], pid: pid_t = getpid()) -> [StatusWindow] {
+    extras.filter { $0.pid != pid && $0.bundleID == nil }
 }
 
 private func extraFrom(_ el: AXUIElement) -> StatusWindow? {
@@ -102,13 +155,14 @@ private func extraFrom(_ el: AXUIElement) -> StatusWindow? {
     let title = axString(el, kAXTitleAttribute as String)
     let ident = axString(el, kAXIdentifierAttribute as String)
     let name = [desc, title, ident, appName(forPID: pid)].first { !$0.isEmpty } ?? "Extra"
-    let bid = bundleID(forPID: pid) ?? (ident.hasPrefix("com.") ? ident : nil)
+    // Never the AX identifier in its place: "com.apple.menuextra.clock" is no bundle, and an allowlist of it shows nothing.
+    let bid = bundleID(forPID: pid)
     let raw = [desc, title, ident].first { !$0.isEmpty } ?? ""
     // Apple's own extras (Clock, Control Center) already carry readable names.
     let system = bid?.hasPrefix("com.apple.") != false
     let running = NSRunningApplication(processIdentifier: pid)
     return StatusWindow(
-        id: syntheticID(pid: pid, x: frame.minX),
+        id: syntheticID(pid: pid, x: frame.minX, y: frame.minY),
         pid: pid,
         appName: name,
         frame: frame,
@@ -172,7 +226,15 @@ func extraItems() -> [StatusWindow] {
         for kid in axKids(el) { walkMenuExtras(kid, depth: depth + 1) }
     }
     walk(app, depth: 0)
-    return numberingRepeatedLabels(found.sorted { $0.frame.minX < $1.frame.minX })
+    let items = onControlsBar(found, displays: activeDisplays(), pid: getpid())
+    let siblings = Dictionary(grouping: items, by: \.pid).mapValues(\.count)
+    let namesakes = Dictionary(grouping: items, by: { "\($0.pid)|\($0.appName)" }).mapValues(\.count)
+    return numberingRepeatedLabels(items.sorted { $0.frame.minX < $1.frame.minX }).map {
+        var item = $0
+        item.siblings = siblings[item.pid] ?? 1
+        item.namesakes = namesakes["\(item.pid)|\(item.appName)"] ?? 1
+        return item
+    }
 }
 
 /// Two items of one app often both read as the app's name; number the later ones, left to right.
@@ -188,12 +250,22 @@ func numberingRepeatedLabels(_ items: [StatusWindow]) -> [StatusWindow] {
     }
 }
 
-/// Finds `item` again after the bar re-laid out (positions shift, so synthetic IDs change):
-/// same app, same AX name if possible (Stint's title ticks), else nearest x.
+/// Finds `item` again after the bar re-laid out (positions shift, so synthetic IDs change): same app and AX name.
+/// Several of one app with one name are told apart only by their numbered labels, left to right, and only while
+/// there are as many as when it was read: after one went, the one left could be either (the review, 2026-11-25).
+/// A changed name (Stint's title ticks) matches only an app that had and has one item: with siblings, the one
+/// left after the target went is another icon (the audit, 2026-11-25). Anything else declines the click.
 func liveMatch(for item: StatusWindow, in extras: [StatusWindow]) -> StatusWindow? {
     let same = extras.filter { $0.pid == item.pid }
     let named = same.filter { $0.appName == item.appName }
-    return (named.isEmpty ? same : named).min { abs($0.frame.minX - item.frame.minX) < abs($1.frame.minX - item.frame.minX) }
+    if item.namesakes > 1 || named.count > 1 {
+        // shortcut: two same-named icons of one app that swap places between their photo and the click are clicked
+        // by their new order (the second review, 2026-11-25); third-party icons carry no AX identifier to tell them
+        // apart, and declining would leave every app with two unlabeled icons unclickable. Arrange recaptures.
+        guard named.count == item.namesakes, let label = item.label else { return nil }
+        return named.first { $0.label == label }
+    }
+    return named.first ?? (item.siblings == 1 && same.count == 1 ? same.first : nil)
 }
 
 /// What a click at `point` would reach, as the system hit-tests it: the element and two
@@ -247,13 +319,29 @@ func fileNewIcons(_ extras: [StatusWindow], bundles: Set<String>, separatorMinX:
     return (shown, cached.filter { !bundles.contains($0.bundleID ?? "") } + fresh)
 }
 
+/// The accessibility label of our Now Playing stand-in. It is our second item, and never the hiding boundary.
+let nowPlayingLabel = "Now Playing"
+
+/// Where hiding starts: the left edge of our control among our own items.
+func controlMinX(_ own: [StatusWindow]) -> CGFloat? {
+    own.filter { $0.appName != nowPlayingLabel }.map(\.frame.minX).min()
+}
+
 func ourSeparatorMinX(from extras: [StatusWindow], pid: pid_t) -> CGFloat? {
-    if let x = extras.filter({ $0.pid == pid }).map(\.frame.minX).min() { return x }
+    if let x = controlMinX(extras.filter { $0.pid == pid }) { return x }
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.5)
     guard let bar = axAttr(app, "AXExtrasMenuBar"),
           CFGetTypeID(bar) == AXUIElementGetTypeID() else { return nil }
-    return axKids(bar as! AXUIElement).compactMap(extraFrom).map(\.frame.minX).min()
+    return fallbackControlMinX(axKids(bar as! AXUIElement).compactMap(extraFrom), displays: activeDisplays())
+}
+
+/// Our own items read from our own AX tree, used when the bar didn't list our control: `onControlsBar` then kept the
+/// main display's bar, so only a control there may set the boundary; one on another display put the icons on the
+/// wrong side of it (the second review, 2026-11-25). None there: nil, and nothing is hidden.
+func fallbackControlMinX(_ own: [StatusWindow], displays: [CGRect]) -> CGFloat? {
+    guard displays.count > 1 else { return controlMinX(own) }
+    return controlMinX(own.filter { displays[0].contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) })
 }
 
 /// Extras left of this x sit behind a collapsed native « and aren't drawn.
@@ -312,6 +400,10 @@ func runSelfCheck() {
     check(!AssessmentHide.shouldRestoreClock(visible: true, opened: true, ticks: 100), "open Clock survives timeout")
     check(AssessmentHide.shouldRestoreClock(visible: false, opened: true, ticks: 1), "closed Clock restores")
     check(AssessmentHide.shouldRestoreClock(visible: false, opened: false, ticks: 12), "failed Clock open restores")
+    // The Clock replay, 1 s after the click (the review, 2026-11-25): a second click 50 ms after the first is new.
+    check(AssessmentHide.clickedAgain(sinceLast: [0.95, 60], elapsed: 1), "a click soon after the Clock's stops the replay")
+    check(AssessmentHide.clickedAgain(sinceLast: [60, 0.4], elapsed: 1), "a right-click does too")
+    check(!AssessmentHide.clickedAgain(sinceLast: [1, 60], elapsed: 1), "the Clock click itself is not a new one")
     let screen = NSRect(x: -1200, y: 0, width: 1200, height: 800)
     let anchor = NSRect(x: -1190, y: 800, width: 24, height: 24)
     let oversized = BarPanel.frame(for: NSSize(width: 2000, height: 1000), anchor: anchor, visibleFrame: screen)
@@ -378,8 +470,26 @@ func runSelfCheck() {
     ])
     check(twins.map(\.label) == ["Malwarebytes", "Malwarebytes (2)", "Clock"] && twins[1].appName == "statusBar.icon.main",
                  "repeats are numbered and the raw AX name used for clicks is kept")
-    check(!inMenuBarBand(CGRect(x: 0, y: 1107, width: 82, height: 44)), "bottom-edge decoy is not an extra")
-    check(inMenuBarBand(CGRect(x: 900, y: 5, width: 24, height: 24)), "ordinary extra")
+    let air = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+    check(!inMenuBarBand(CGRect(x: 0, y: 1107, width: 82, height: 44), displays: [air]), "bottom-edge decoy is not an extra")
+    check(inMenuBarBand(CGRect(x: 900, y: 5, width: 24, height: 24), displays: [air]), "ordinary extra")
+    // Several displays (the audit, 2026-11-25): one above the main display has its bar at negative y, and positions
+    // are compared on the bar our control is on.
+    let above = CGRect(x: 0, y: -1080, width: 1920, height: 1080), beside = CGRect(x: 1710, y: 0, width: 1920, height: 1080)
+    check(inMenuBarBand(CGRect(x: 900, y: -1075, width: 24, height: 24), displays: [air, above]), "the bar of a display above")
+    let twoBars = [StatusWindow(id: 70, pid: 999, appName: "c", frame: CGRect(x: 1300, y: 5, width: 24, height: 24)),
+                   StatusWindow(id: 71, pid: 100, appName: "i", frame: CGRect(x: 1200, y: 5, width: 24, height: 24)),
+                   StatusWindow(id: 72, pid: 999, appName: "c", frame: CGRect(x: 3300, y: 5, width: 24, height: 24)),
+                   StatusWindow(id: 73, pid: 100, appName: "i", frame: CGRect(x: 3200, y: 5, width: 24, height: 24))]
+    check(onControlsBar(twoBars, displays: [air, beside], pid: 999).map(\.id) == [70, 71], "only the main display's bar is compared")
+    check(onControlsBar(twoBars, displays: [air], pid: 999).count == 4, "one display: nothing is dropped")
+    check(onControlsBar(twoBars.filter { $0.pid != 999 }, displays: [air, beside], pid: 999).map(\.id) == [71],
+          "our control not listed: the main display's bar, not both")
+    // ...and the boundary then comes from our control on that bar only (the second review, 2026-11-25).
+    let ownBars = [StatusWindow(id: 74, pid: 999, appName: "c", frame: CGRect(x: 3300, y: 5, width: 24, height: 24)),
+                   StatusWindow(id: 75, pid: 999, appName: "c", frame: CGRect(x: 700, y: 5, width: 24, height: 24))]
+    check(fallbackControlMinX(ownBars, displays: [air, beside]) == 700, "the main display's control sets the boundary")
+    check(fallbackControlMinX([ownBars[0]], displays: [air, beside]) == nil, "no control on that bar: no boundary, nothing hidden")
     // Composite menu bar: hide by position relative to our control, not the screen edge.
     let extras = [
         w(10, 100, x: 900),
@@ -406,13 +516,81 @@ func runSelfCheck() {
     check(filed.shown == ["new.right", "new.both"], "right of the control stays shown, per bundle: \(filed.shown)")
     check(filed.hidden.map(\.id) == [40, 50, 51], "old kept, stale relaunch replaced: \(filed.hidden.map(\.id))")
 
-    // After a partial reveal the item moved; match by name, else nearest same-PID.
+    // An app whose item the bar didn't list (VM, 2026-11-12: the leftmost icon behind the native «) stays allowed.
+    let unlisted = unlistedBundles(running: [(100, "old.hidden"), (300, "behind.chevron"), (301, nil), (302, "old.hidden"), (999, "ours")],
+                                   listed: [app(40, 100, "old.hidden", x: 900), app(55, 999, "ours", x: 1200)])
+    check(unlisted == ["behind.chevron"], "only apps with no listed item, and never a bundle that has one: \(unlisted)")
+
+    // Now Playing stand-in: who is playing, and it never moves the hiding boundary.
+    let chrome = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper"
+    check(Playback.owner(of: [chrome], own: "/Applications/Not A Hot Dog.app") == "/Applications/Google Chrome.app",
+          "a helper's audio belongs to the app around it")
+    check(Playback.owner(of: ["/usr/sbin/systemsoundserverd", "", "/Applications/Not A Hot Dog.app/Contents/MacOS/NotAHotDog"],
+                         own: "/Applications/Not A Hot Dog.app") == nil, "daemons and our own sounds are not playback")
+    let webAudio = Playback.owner(of: ["/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"],
+                                  own: "/Applications/Not A Hot Dog.app")
+    check(webAudio?.hasSuffix("com.apple.WebKit.GPU.xpc") == true && Playback.name(of: webAudio ?? "") == "Audio",
+          "a web page's audio counts although its service is in no app")
+    check(Playback.name(of: "/Applications/Google Chrome.app") == "Google Chrome", "an app is named in the tooltip")
+    // A song plays from 0 s while another app beeps every 2 s (3 s of output each): the song still counts at 5 s.
+    let t0 = Date(timeIntervalSinceReferenceDate: 0)
+    var started: [String: Date] = [:]
+    for (at, playing) in [(0.0, ["song"]), (2, ["song", "beep"]), (4, ["song", "beep"]), (5, ["song"]), (6, ["song", "beep"])] {
+        started = Playback.track(Set(playing), since: started, now: t0.addingTimeInterval(at))
+    }
+    let lasting = started.filter { t0.addingTimeInterval(6).timeIntervalSince($0.value) >= Playback.lasting }.keys
+    check(Array(lasting) == ["song"] && started["beep"] == t0.addingTimeInterval(6),
+          "other apps' sounds don't postpone a player, and a beep that stops and starts again starts over: \(started)")
+    let at6 = t0.addingTimeInterval(6)
+    check(Playback.nextLook(since: started, busy: false, now: at6) == t0.addingTimeInterval(11), "the next look is when the beep has lasted")
+    check(Playback.nextLook(since: started, busy: true, now: at6) == t0.addingTimeInterval(8), "while audio runs, look every 2 s")
+    // The song has lasted and nothing else is due, but its app's I/O runs: input may start under it (the review).
+    check(Playback.nextLook(since: ["song": t0], busy: true, now: at6) == t0.addingTimeInterval(8), "established playback is looked at too")
+    check(Playback.nextLook(since: ["song": t0], busy: false, now: at6) == nil, "nothing due and no audio running: wait for CoreAudio")
+    let standIn = StatusWindow(id: 60, pid: 999, appName: nowPlayingLabel, frame: CGRect(x: 1100, y: 0, width: 24, height: 24))
+    check(controlMinX([standIn, w(13, 999, x: 1200)]) == 1200, "the stand-in left of the control does not move the boundary")
+    check(controlMinX([standIn]) == nil, "the stand-in alone is no boundary")
+    check(!AssessmentHide.shouldRestoreNowPlaying(away: 0, ticks: 40), "the hide stays lifted while the pointer is at the pill")
+    check(!AssessmentHide.shouldRestoreNowPlaying(away: 5, ticks: 5), "a lift lasts at least three seconds")
+    check(AssessmentHide.shouldRestoreNowPlaying(away: 6, ticks: 12), "three seconds away restores the hide")
+    check(AssessmentHide.shouldRestoreNowPlaying(away: 0, ticks: 120), "a lift never outlasts a minute")
+
+    // Glyphs still owed after a capture round: only items without an image are looked at again.
+    let photographed = [CGWindowID(40): NSImage(size: NSSize(width: 1, height: 1))]
+    check(glyphsOwed(cached, images: photographed).map(\.id) == [41], "an item with a glyph is not photographed again")
+    check(glyphsOwed(cached, images: [:]).count == 2, "nothing photographed: everything is owed")
+    // Fallback artwork: the bundle's own .icns, never a guess. build.sh runs this from inside the app bundle.
+    if Bundle.main.bundleURL.pathExtension == "app" {
+        check(bundleArtwork(at: Bundle.main.bundleURL)?.isValid == true, "the app's own .icns loads as fallback artwork")
+    }
+    check(bundleArtwork(at: URL(fileURLWithPath: NSTemporaryDirectory())) == nil, "a folder without Info.plist has no artwork")
+
+    // After a partial reveal the item moved; match by name. A second icon of that name since then: which is it?
     let moved = [w(20, 100, x: 300), w(21, 100, x: 600), w(22, 200, x: 610)]
-    check(liveMatch(for: w(10, 100, x: 900), in: moved)?.id == 21, "nearest same-pid")
+    check(liveMatch(for: w(10, 100, x: 900), in: moved) == nil, "an icon with a new namesake is not guessed at")
     let named = StatusWindow(id: 11, pid: 100, appName: "a", frame: CGRect(x: 1100, y: 0, width: 30, height: 24))
     let renamed = [StatusWindow(id: 30, pid: 100, appName: "a", frame: CGRect(x: 100, y: 0, width: 30, height: 24)), w(31, 100, x: 1000)]
     check(liveMatch(for: named, in: renamed)?.id == 30, "name beats distance")
     check(liveMatch(for: w(1, 555, x: 0), in: moved) == nil, "other apps never match")
+    // One of an app's two icons went (the audit, 2026-11-25): the one left is another icon, never a stand-in.
+    let gone = StatusWindow(id: 12, pid: 100, appName: "A1", frame: CGRect(x: 900, y: 0, width: 30, height: 24), siblings: 2)
+    check(liveMatch(for: gone, in: [StatusWindow(id: 32, pid: 100, appName: "A2", frame: CGRect(x: 905, y: 0, width: 30, height: 24))]) == nil,
+          "a sibling never stands in for a gone icon")
+    let ticking = StatusWindow(id: 13, pid: 300, appName: "Timer paused, 2:57", frame: CGRect(x: 900, y: 0, width: 67, height: 24))
+    check(liveMatch(for: ticking, in: [StatusWindow(id: 33, pid: 300, appName: "Timer paused, 2:56", frame: CGRect(x: 880, y: 0, width: 67, height: 24))])?.id == 33,
+          "a lone icon is found after its name changed")
+    // Two same-named icons moved past each other's old places: the numbered label keeps them apart.
+    let second = StatusWindow(id: 14, pid: 400, appName: "x", frame: CGRect(x: 1000, y: 0, width: 30, height: 24), label: "X (2)", namesakes: 2)
+    let passed = [StatusWindow(id: 34, pid: 400, appName: "x", frame: CGRect(x: 990, y: 0, width: 30, height: 24), label: "X"),
+                  StatusWindow(id: 35, pid: 400, appName: "x", frame: CGRect(x: 1040, y: 0, width: 30, height: 24), label: "X (2)")]
+    check(liveMatch(for: second, in: passed)?.id == 35, "the same one of two same-named icons")
+    // The second of two same-named icons went (the review, 2026-11-25): the one left, now numbered first, is the other.
+    check(liveMatch(for: second, in: [StatusWindow(id: 36, pid: 400, appName: "x", frame: CGRect(x: 990, y: 0, width: 30, height: 24), label: "X")]) == nil,
+          "the one left of two same-named icons never stands in for the one that went")
+    // An icon whose app has no bundle ID (the review): hiding stops for it, wherever it sits; ours never counts.
+    check(unowned([w(80, 100, x: 900), w(81, 999, x: 1200), app(82, 200, "known", x: 1000)], pid: 999).map(\.id) == [80],
+          "only another app's icon without a bundle ID stops hiding")
+    check(syntheticID(pid: 7, x: 900, y: 5) != syntheticID(pid: 7, x: 900, y: -1075), "the same icon on stacked displays keeps two IDs")
 
     // Click routing: after a reveal, B1's new centre still hit hidden A1 for ~200 ms (VM, 2026-10-11).
     func item(_ pid: pid_t, _ name: String) -> StatusWindow {

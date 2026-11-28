@@ -88,7 +88,8 @@ final class BarPanel: NSPanel {
             button.toolTip = name
             button.setAccessibilityLabel(name)
             button.setAccessibilityHelp("Open \(name) menu")
-            button.image = images[item.id] ?? NSRunningApplication(processIdentifier: item.pid)?.icon
+            let owner = NSRunningApplication(processIdentifier: item.pid)
+            button.image = images[item.id] ?? owner?.bundleURL.flatMap(bundleArtwork) ?? owner?.icon
             let tile = tiles[i]
             if images[item.id] == nil {
                 button.image = button.image?.copy() as? NSImage

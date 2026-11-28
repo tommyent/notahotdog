@@ -13,7 +13,7 @@ For Screen Recording, choose **Allow Screen Recording (optional, shows real icon
 
 ## Privacy
 
-No analytics and no accounts. The only network use is Sparkle's update check, which fetches the feed at `tommyent.github.io/notahotdog/appcast.xml`. Sparkle asks for permission before it checks automatically, on the second launch (from Sparkle's source and documentation; not yet observed in this app). Debug logging is off unless you turn it on.
+No analytics and no accounts. The only network use is Sparkle's: its update check fetches the feed at `tommyent.github.io/notahotdog/appcast.xml`, and when an update is offered it fetches the release notes from the same site and the download from GitHub Releases. Sparkle asks for permission before it checks automatically, on the second launch (from Sparkle's source and documentation; not yet observed in this app). Debug logging is off unless you turn it on.
 
 ## How it works, and its limits
 
@@ -21,7 +21,7 @@ macOS 27 draws the whole menu bar as one window, so an app can no longer push ot
 
 - Hiding is per app, not per icon: an app with two icons shows or hides both.
 - A hidden icon comes back into the menu bar for as long as you use it, then hides again.
-- On macOS 27.3, Now Playing is hidden while icon hiding is active; it returns when hiding ends.
+- On macOS 27.3, the native Now Playing item disappears while icon hiding is active. The unreleased code on `main` adds a waveform next to the hot dog during playback. Clicking it briefly lifts icon hiding so the native item can return.
 - The interface is private, so a macOS update can break it. If it's missing, the icons simply stay visible.
 - Quitting the app brings every icon back.
 
@@ -31,7 +31,7 @@ macOS 27 draws the whole menu bar as one window, so an app can no longer push ot
 2. Move Not A Hot Dog from Applications to the Trash.
 3. Optional: remove it from System Settings › Privacy & Security (Accessibility, Screen Recording), and run `defaults delete com.tommyent.notahotdog` in Terminal to remove its settings.
 
-*The "Without it" column of the permissions table, the limits and the uninstall steps above describe what the source does; they have not yet been re-checked on a clean Mac with this release. The Now Playing limit was observed separately on macOS 27.3.*
+*The "Without it" column of the permissions table, the limits, and the uninstall steps describe the source. The native Now Playing item disappearing was observed separately on macOS 27.3.*
 
 ## Build
 

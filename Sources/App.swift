@@ -59,7 +59,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         control.button?.action = #selector(controlClicked)
         control.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         updateControl()
-        pendingApps = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier)).subtracting([getpid()])
+        // Every accessibility call: an app that doesn't answer holds the main thread 1 s, not the default 6 s.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
+        // Accessibility can be turned off at any time, and hidden icons can't be reached without it (the audit,
+        // 2026-11-25): idle, nothing else would notice until the next click.
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.permissionsReady,
+                      AssessmentHide.activeBase != nil || AssessmentHide.bridging || !self.cachedHidden.isEmpty else { return }
+                debugLog("nahd: Accessibility lost; showing every icon")
+                self.restoreItems()
+            }
+        }.tolerance = 1
+        AssessmentHide.onChange = { [weak self] in MainActor.assumeIsolated { self?.updatePlayingItem() } }
+        pendingApps = eligiblePIDs(NSWorkspace.shared.runningApplications)
         let notifications = NSWorkspace.shared.notificationCenter
         observedApps = Set(NSWorkspace.shared.runningApplications.map(\.processIdentifier))
         runningObservation = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { [weak self] workspace, _ in
@@ -101,6 +114,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         debugLog("nahd: mode=assessment macOS=\(ProcessInfo.processInfo.operatingSystemVersionString) available=\(AssessmentHide.available)")
         observeMenuBar()
         recaptureThenHide()
+        Playback.onChange = { [weak self] in self?.updatePlayingItem() }
+        Playback.start()
+    }
+
+    /// Apps that may own a menu-bar item: not background-only, not us.
+    private func eligiblePIDs(_ apps: [NSRunningApplication]) -> Set<pid_t> {
+        Set(apps.filter { $0.activationPolicy != .prohibited && $0.processIdentifier != getpid() }.map(\.processIdentifier))
     }
 
     private func applicationLaunched(_ app: NSRunningApplication) {
@@ -114,23 +134,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             debugLog("nahd: admitting launch pid=%d bundle=%@", app.processIdentifier, bundle)
             AssessmentHide.admitLaunchingBundle(bundle)
         }
+        settleFiling()
+    }
+
+    /// Bounded polling (about 50 s), the fallback for the menu-bar observer below: after a launch, and after a
+    /// full recapture, whose unlisted apps are admitted like launches.
+    private func settleFiling() {
         launchSettling?.cancel()
         launchSettling = Task { @MainActor [weak self] in
-            // Bounded launch polling (about 50 s), the fallback for the menu-bar observer below.
             for delay: UInt64 in [400_000_000, 800_000_000, 1_600_000_000, 3_200_000_000, 6_400_000_000, 12_800_000_000, 25_600_000_000] {
                 try? await Task.sleep(nanoseconds: delay)
                 guard !Task.isCancelled, let self else { return }
                 guard await self.fileReadyApps() else { return }
             }
-            self?.launchSettling = nil
+            // Cancelled mid-pass, a newer poll owns the slot.
+            if !Task.isCancelled { self?.launchSettling = nil }
         }
     }
 
+    /// The running filing pass (`revealNewApps`); the poll, the observer and the sweep never start a second.
+    /// restoreItems and a full recapture retire it, so a pass stuck in a screenshot can't hold filing after them.
+    private var filingPass: Int?
+    private var filingPasses = 0
+    /// A recapture, a filing pass, a reveal or a Clock or Now Playing bridge (until its restore is answered)
+    /// is under way: filing waits for it to end.
+    private var filingBusy: Bool {
+        refreshTask != nil || filingPass != nil || AssessmentHide.isRevealing || AssessmentHide.bridging || AssessmentHide.restoringBridge
+    }
+
+    /// The bar's read under way for filing, if any.
+    private var discovery: Task<Set<pid_t>, Never>?
+
     /// Files launched apps whose items are now on the bar. False when filing can't run at all right now.
     private func fileReadyApps() async -> Bool {
-        guard permissionsReady, !showAll, !AssessmentHide.bridging else { return false }
-        if refreshTask != nil || AssessmentHide.isRevealing { return true }
-        let ready = pendingApps.intersection(extraItems().map(\.pid))
+        guard permissionsReady, !showAll else { return false }
+        if filingBusy || pendingApps.isEmpty { return true }
+        // Off the main thread: this runs on other apps' events, and a slow app's tree must not stall the control. One
+        // read at a time, shared by the poll and the observer: retired callers left theirs running (the second review).
+        let walk = discovery ?? Task.detached(priority: .userInitiated) { Set(extraItems().map(\.pid)) }
+        discovery = walk
+        let listed = await walk.value
+        if discovery == walk { discovery = nil }
+        // Retired or replaced meanwhile, the look's answer is stale and must not start a reveal (the review, 2026-11-25).
+        guard !Task.isCancelled, permissionsReady, !showAll, !filingBusy else { return true }
+        let ready = pendingApps.intersection(listed)
         if !ready.isEmpty { await revealNewApps(ready) }
         return true
     }
@@ -139,6 +186,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // tooltips and windows); all its notifications together ran at about 17 a second, so only AXCreated is observed.
     private var barObserver: (pid: pid_t, observer: AXObserver)?
     private var barChangeTask: Task<Void, Never>?
+    /// An item appeared since the observer's last look.
+    private var barChanged = false
 
     private func observeMenuBar() {
         guard let agent = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first,
@@ -160,15 +209,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Coalesces a burst of creations, then files any launched app whose item just appeared.
     private func menuBarElementCreated() {
-        guard !pendingApps.isEmpty, barChangeTask == nil else { return }
+        guard !pendingApps.isEmpty else { return }
+        barChanged = true
+        guard barChangeTask == nil else { return }
         barChangeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
-            guard let self else { return }
-            defer { self.barChangeTask = nil }
-            let before = self.pendingApps
-            _ = await self.fileReadyApps()
-            if self.pendingApps != before { debugLog("nahd: menu-bar observer filed %@", before.subtracting(self.pendingApps).sorted().description) }
+            await fileBarChanges(take: {
+                defer { self?.barChanged = false }
+                return self?.barChanged == true
+            }, held: { self?.filingBusy == true }, file: {
+                guard let self else { return false }
+                let before = self.pendingApps
+                _ = await self.fileReadyApps()
+                let filed = before.subtracting(self.pendingApps)
+                if !filed.isEmpty { debugLog("nahd: menu-bar observer filed %@", filed.sorted().description) }
+                return !filed.isEmpty
+            })
+            // Retired by restoreItems or a recapture, a newer look owns the slot.
+            if !Task.isCancelled { self?.barChangeTask = nil }
         }
+    }
+
+    /// Stands in for macOS's Now Playing, which no hide lets through (it is a Live Activity on 27.3): a
+    /// waveform beside our control while an app plays audio and icons are hidden. A click lifts the hide so
+    /// the real Now Playing appears, the way a Clock click does.
+    private var playingItem: NSStatusItem?
+
+    private func updatePlayingItem() {
+        guard let path = Playback.app, permissionsReady, !showAll, AssessmentHide.confirmedBase != nil, !AssessmentHide.bridging else {
+            if let item = playingItem { NSStatusBar.system.removeStatusItem(item) }
+            playingItem = nil
+            return
+        }
+        let item = playingItem ?? NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        playingItem = item
+        item.autosaveName = "nahd.nowplaying"
+        let name = Playback.name(of: path)
+        item.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
+        item.button?.setAccessibilityLabel(nowPlayingLabel)
+        item.button?.toolTip = "\(name) is playing. Click to show Now Playing; hidden icons show too until you move away."
+        item.button?.target = self
+        item.button?.action = #selector(showNowPlaying)
+    }
+
+    @objc private func showNowPlaying() {
+        panel?.dismiss()
+        AssessmentHide.bridgeNowPlaying { [weak self] in self?.updatePlayingItem() }
+        updatePlayingItem()
     }
 
     /// Arranging, the control reads "Done": the marker to drag icons across, and the way out.
@@ -177,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if showAll {
             control.length = NSStatusItem.variableLength
             button.image = nil
+            button.imagePosition = .noImage  // left at .imageOnly, the title isn't drawn
             button.title = "Done"
             button.setAccessibilityLabel("Done arranging")
             button.toolTip = "⌘-drag icons left of Done to hide them, then click Done"
@@ -216,11 +304,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ownershipTask = nil
         refreshTask?.cancel()
         refreshTask = nil
+        filingPass = nil
+        barChangeTask?.cancel()  // a look stuck in a screenshot must not keep later creations unheard
+        barChangeTask = nil
         ClickForwarder.cancel()
         panel?.dismiss()
         AssessmentHide.invalidate()
         cachedImages.removeAll()
         cachedHidden.removeAll()
+        updatePlayingItem()
     }
 
     /// Capture at launch and after Arrange; later refreshes reveal only new apps.
@@ -231,6 +323,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if AssessmentHide.bridging { return }
         refreshTask?.cancel()
+        filingPass = nil
+        barChangeTask?.cancel()
+        barChangeTask = nil
         ClickForwarder.cancel()
         refreshTask = Task { @MainActor in
             await recaptureCompositeThenHide()
@@ -240,6 +335,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             refreshTask = nil
+            settleFiling()
+            updatePlayingItem()
             if openAfter || panel != nil { presentBar() }
         }
     }
@@ -251,7 +348,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let token = AssessmentHide.generation
         try? await Task.sleep(nanoseconds: 400_000_000)
         guard !Task.isCancelled, permissionsReady, token == AssessmentHide.generation else { return }
-        let extras = extraItems()
+        var extras = extraItems()
+        // An icon whose owner has no bundle ID can't be allowed or revealed, and a lookup can fail while an app
+        // registers (the audit, 2026-11-25): look once more, and hide nothing while one is still unknown. Any hide
+        // would take it from the bar with no tile to bring it back (the review); the next open of the panel tries again.
+        if !unowned(extras).isEmpty {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, permissionsReady, token == AssessmentHide.generation else { return }
+            extras = extraItems()
+            if !unowned(extras).isEmpty {
+                debugLog("nahd: no bundle ID, so nothing is hidden: \(unowned(extras).map(\.appName))")
+                cachedHidden.removeAll()
+                cachedImages.removeAll()
+                return
+            }
+        }
         // Items collapsed behind the native « aren't drawn, so their crops are blank/wrong; captureCollapsed gets them.
         let chevronX = collapsedBeforeX(extras)
         guard let sepX = ourSeparatorMinX(from: extras, pid: getpid()) else {
@@ -263,10 +374,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for extra in extras where extra.frame.minX >= sepX {
             if let bid = extra.bundleID { allowed.insert(bid) }
         }
+        // A tile for an icon with no owner bundle would reveal nothing.
         cachedHidden = hiddenWindowsLeftOfSeparator(from: extras, excludingPID: getpid(), separatorMinX: sepX)
-            .filter { !allowed.contains($0.bundleID ?? "") }
-        pendingApps.subtract(extras.map(\.pid))
-        capturedApps.formUnion(extras.map(\.pid))
+            .filter { $0.bundleID.map { !allowed.contains($0) } ?? false }
+        let apps = NSWorkspace.shared.runningApplications
+        // Rebuilt from this look (the audit, 2026-11-25): an app filed before whose icon is gone now waits like a
+        // new launch, or its icon stayed unfiled when it came back.
+        capturedApps = Set(extras.map(\.pid))
+        pendingApps = eligiblePIDs(apps).subtracting(capturedApps)
+        ownershipAnswers.removeAll()  // a cached "owns none" kept such an app out of the panel's sweep (the review)
+        // Hide only what the drop-down can show: apps with no listed item are admitted like new launches.
+        let running = apps.filter { $0.activationPolicy != .prohibited && $0.processIdentifier != getpid() }
+        for bundle in unlistedBundles(running: running.map { ($0.processIdentifier, $0.bundleIdentifier) }, listed: extras) {
+            AssessmentHide.admitLaunchingBundle(bundle)
+        }
         let fresh = await captureExtrasFromMenuBar(cachedHidden.filter { $0.frame.minX >= chevronX }, trigger: "full recapture")
         guard !Task.isCancelled, permissionsReady, token == AssessmentHide.generation else { return }
         cachedImages = fresh
@@ -282,6 +403,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A full recapture shows every hidden icon for 0.4 s, so after new menu-bar apps
     /// launch, reveal only them and file their icons; everything else stays put.
     private func revealNewApps(_ launched: Set<pid_t>) async {
+        filingPasses += 1
+        let pass = filingPasses
+        filingPass = pass
+        // Accessibility lost at any wait below leaves hidden icons unreachable: show everything, as a click would.
+        defer {
+            if filingPass == pass { filingPass = nil }  // a retired pass clears nothing
+            if !permissionsReady { restoreItems() }
+        }
         guard let base = AssessmentHide.activeBase else { return await recaptureCompositeThenHide() }
         let bundles = Set(launched.compactMap(bundleID(forPID:))).subtracting(base)
         pendingApps.subtract(launched.filter { base.contains(bundleID(forPID: $0) ?? "") })
@@ -310,7 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let chevronX = collapsedBeforeX(extras)
         let added = filed.hidden.filter { found.contains($0.bundleID ?? "") }
         let shots = await captureExtrasFromMenuBar(added.filter { $0.frame.minX >= chevronX }, trigger: "new apps")
-        guard !Task.isCancelled, token == AssessmentHide.generation else { return }
+        guard !Task.isCancelled, permissionsReady, token == AssessmentHide.generation else { return }
         cachedImages.merge(shots) { _, new in new }
         cachedHidden = filed.hidden
         trimImages()
@@ -320,7 +449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AssessmentHide.finishLaunchingBundles(found)
         debugLog("nahd: new apps \(found.sorted()): hiding \(added.map(\.appName)), showing \(filed.shown.sorted())")
         AssessmentHide.allow(bundles: base.union(filed.shown))
-        if panel != nil { presentBar() }
+        // A new icon macOS put behind « (or drew late) was filed without a glyph: photograph it on its own.
+        await captureCollapsed(glyphsOwed(added, images: cachedImages), base: base.union(filed.shown))
+        if filingPass == pass && panel != nil { presentBar() }  // a retired pass doesn't redraw
     }
 
     /// A hidden item is drawn nowhere (macOS 27 keeps no per-item window), so its Shelf glyph can only be
@@ -351,21 +482,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// them (plus what's normally visible) so they fit on the bar, photograph, re-hide.
     private func captureCollapsed(_ collapsed: [StatusWindow], base: Set<String>) async {
         let bundles = Set(collapsed.compactMap(\.bundleID)).subtracting(base)
-        guard !bundles.isEmpty else { return }
+        // Without Screen Recording there is nothing to photograph, so nothing is shown either.
+        guard !bundles.isEmpty, CGPreflightScreenCaptureAccess() else { return }
         AssessmentHide.reveal(bundles)
         let token = AssessmentHide.generation
-        try? await Task.sleep(nanoseconds: 400_000_000)
-        guard token == AssessmentHide.generation else { return }
-        let live = extraItems()
-        let chevronX = collapsedBeforeX(live)
-        var pairs: [(old: CGWindowID, new: StatusWindow)] = []
-        for item in collapsed {
-            if let m = liveMatch(for: item, in: live), m.frame.minX >= chevronX { pairs.append((item.id, m)) }
+        var owed = collapsed
+        // One look 400 ms after the reveal can find an item still behind « or not drawn yet, and it then showed
+        // as its app icon (inferred for BlockBlock's grey tile on the Air, 2026-11-12): look up to four times.
+        // Without Accessibility the caller (revealNewApps, recaptureThenHide) restores everything: no hide here.
+        for _ in 0..<4 where !owed.isEmpty {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard permissionsReady, token == AssessmentHide.generation else { return }
+            let live = extraItems()
+            let chevronX = collapsedBeforeX(live)
+            var pairs: [(old: CGWindowID, new: StatusWindow)] = []
+            for item in owed {
+                if let m = liveMatch(for: item, in: live), m.frame.minX >= chevronX { pairs.append((item.id, m)) }
+            }
+            let shots = await captureExtrasFromMenuBar(pairs.map(\.new), trigger: "collapsed pass")
+            guard permissionsReady, token == AssessmentHide.generation else { return }
+            for p in pairs { cachedImages[p.old] = shots[p.new.id] }
+            owed = glyphsOwed(owed, images: cachedImages)
         }
-        let shots = await captureExtrasFromMenuBar(pairs.map(\.new), trigger: "collapsed pass")
-        for p in pairs { cachedImages[p.old] = shots[p.new.id] }
-        debugLog("nahd: collapsed pass captured \(pairs.count)/\(collapsed.count)")
-        if !showAll && token == AssessmentHide.generation { AssessmentHide.allow(bundles: base) }
+        debugLog("nahd: collapsed pass captured \(collapsed.count - owed.count)/\(collapsed.count)")
+        if !showAll && permissionsReady { AssessmentHide.allow(bundles: base) }
     }
 
     @objc private func controlClicked() {
@@ -400,12 +540,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 presentBar()
             }, candidates: {
                 let apps = NSWorkspace.shared.runningApplications
-                pendingApps.formUnion(Set(apps.map(\.processIdentifier)).subtracting(capturedApps).subtracting([getpid()]))
-                return Array(apps.filter {
-                    $0.activationPolicy != .prohibited && $0.bundleIdentifier != nil &&
-                    $0.bundleIdentifier != ownBundleID && pendingApps.contains($0.processIdentifier) &&
-                    ownershipAnswers[$0.processIdentifier] == nil
-                }.map(\.processIdentifier).sorted().prefix(32))
+                pendingApps.formUnion(eligiblePIDs(apps).subtracting(capturedApps))
+                return ownershipCandidates(running: apps.filter { $0.activationPolicy != .prohibited }.map { ($0.processIdentifier, $0.bundleIdentifier) },
+                                           pending: pendingApps, answered: Set(ownershipAnswers.keys))
             }, sweep: { candidates in
                 var answers: [OwnershipAnswer] = []
                 for pid in candidates {
@@ -419,9 +556,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 for answer in answers where live.contains(answer.pid) {
                     if let owns = answer.owns { self.ownershipAnswers[answer.pid] = owns }
                 }
+                // Skipped while a recapture or reveal ran, owners waited for the next open.
+                await waitWhileFilingHeld({ self.filingBusy })
                 let owners = self.pendingApps.intersection(live).filter { self.ownershipAnswers[$0] == true }
                 debugLog("nahd: ownership sweep checked=%d owners=%@", answers.count, owners.sorted().description)
-                if self.refreshTask == nil && !AssessmentHide.bridging && !AssessmentHide.isRevealing && !owners.isEmpty {
+                if !Task.isCancelled && self.permissionsReady && !self.showAll && !self.filingBusy && !owners.isEmpty {
                     await self.revealNewApps(owners)
                 }
                 guard !Task.isCancelled else { return }

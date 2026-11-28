@@ -17,7 +17,11 @@ enum ClickForwarder {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             guard token == generation else { return }
             let extras = extraItems()
-            guard let live = liveMatch(for: item, in: extras) else { rehide(); return }
+            guard let live = liveMatch(for: item, in: extras) else {
+                debugLog("nahd: \(item.appName) not found after its reveal; its app shows \(extras.filter { $0.pid == item.pid }.map(\.appName))")
+                rehide()
+                return
+            }
             guard let chevron = extras.first(where: \.isOverflowChevron),
                   live.frame.minX < chevron.frame.minX
             else {

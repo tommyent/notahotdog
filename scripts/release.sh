@@ -36,14 +36,15 @@ BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
 NOTES="docs/notes/$FILE-$VERSION.md"
 [[ -s "$NOTES" ]] || fail "write the release notes first: $NOTES"
 git ls-files --error-unmatch -- "$NOTES" > /dev/null 2>&1 || fail "commit the release notes first: $NOTES is untracked"
-# Sparkle offers an update only when its build number is higher than the installed one.
-if [[ -s docs/appcast.xml ]]; then
-    NEWEST="$(sed -n 's/.*<sparkle:version>\([0-9]*\)<\/sparkle:version>.*/\1/p' docs/appcast.xml | sort -n | tail -1)"
-    # shortcut: the same version again passes, for rebuilding a release that was never published;
-    # drop this exception if a published release ever has to be rebuilt.
-    grep -qF "<sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>" docs/appcast.xml || (( BUILD > ${NEWEST:-0} )) \
-        || fail "CFBundleVersion $BUILD must be greater than $NEWEST, the newest build in docs/appcast.xml"
-fi
+# Sparkle offers an update only when its build number is higher than the installed one, and the DMG's name and
+# the v<version> tag come from the version, so a published version is never built again. The committed feed is
+# what is published (or about to be): a rerun before this script's new feed is committed still passes. Every
+# version it ever held counts: this script writes a one-item feed, which forgets the older ones.
+PUBLISHED="$(git log -p --format= -- docs/appcast.xml)"
+NEWEST="$(sed -n 's/.*<sparkle:version>\([0-9]*\)<\/sparkle:version>.*/\1/p' <<< "$PUBLISHED" | sort -n | tail -1)"
+(( BUILD > ${NEWEST:-0} )) || fail "CFBundleVersion $BUILD must be greater than $NEWEST, the newest build docs/appcast.xml has ever held"
+[[ "$PUBLISHED" != *"<sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>"* ]] \
+    || fail "version $VERSION was already released (docs/appcast.xml history): raise CFBundleShortVersionString"
 # An update signed with any other key would be refused by every installed copy
 [[ "$("$SPARKLE_BIN/generate_keys" --account "$KEY_ACCOUNT" -p)" == "$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$PLIST")" ]] \
     || fail "SUPublicEDKey in Info.plist is not the public half of the Keychain's $KEY_ACCOUNT key"
@@ -66,7 +67,9 @@ for f in "$APP" "$APP"/Contents/**/*(.ND); do   # every piece of code, so nothin
 done
 for f in "$APP"/Contents/**/*(.ND); do   # symbol tables too: strings and grep don't see them
     [[ "$(file -b "$f")" == Mach-O* ]] || continue
-    ! nm -a "$f" 2>/dev/null | grep -q /Users/ || fail "$f: its symbols name a home folder path; strip them in build.sh"
+    # Read whole, then searched: piped into grep -q, nm died of the closed pipe and the failed pipeline passed.
+    SYMBOLS="$(nm -a "$f")" || fail "$f: nm failed, so its symbols are unchecked"
+    [[ "$SYMBOLS" != */Users/* ]] || fail "$f: its symbols name a home folder path; strip them in build.sh"
 done
 [[ -z "$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)" ]] || fail "the app must be signed without entitlements"
 

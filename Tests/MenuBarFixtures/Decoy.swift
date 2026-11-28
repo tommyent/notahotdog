@@ -1,6 +1,7 @@
 import AppKit
 
 // A status-level window outside the menu bar must never influence hiding mode.
+// Not in build.sh: build it with `swiftc -O Decoy.swift -o <folder>/decoy` and run it; it writes /tmp/nahd-decoy-frame.txt.
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 final class OffBarPanel: NSPanel {

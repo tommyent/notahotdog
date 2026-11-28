@@ -3,8 +3,9 @@ import PackageDescription
 
 let package = Package(
     name: "NotAHotDog",
-    // Info.plist asks for macOS 27.3; the SDK in Xcode 27.2 accepts deployment targets up to 27.2.
-    platforms: [.macOS("27.0")],
+    // The oldest macOS the code builds for; Info.plist's LSMinimumSystemVersion matches it. On 26.7.3 the app opens but
+    // can't hide icons: MenuBarClientCore, which the hiding uses, is new in macOS 27 (m1, 2026-11-27).
+    platforms: [.macOS("26.0")],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1")
     ],

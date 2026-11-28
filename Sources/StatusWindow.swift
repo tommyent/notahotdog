@@ -11,6 +11,9 @@ struct StatusWindow {
     var isClock = false
     /// What the Shelf shows. `appName` stays the raw AX label: click routing and the overflow state match on it.
     var label: String? = nil
+    /// How many items its app had on the bar when this was read, and how many of them had this AX name.
+    var siblings = 1
+    var namesakes = 1
 
     var overflowExpanded: Bool? {
         guard isOverflowChevron else { return nil }
