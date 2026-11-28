@@ -3,14 +3,15 @@
     <channel>
         <title>Not A Hot Dog</title>
         <item>
-            <title>1.0.0</title>
-            <pubDate>Wed, 11 Nov 2026 19:12:31 -0500</pubDate>
+            <title>1.1.0</title>
+            <pubDate>Fri, 27 Nov 2026 20:44:05 -0500</pubDate>
             <link>https://tommyent.github.io/notahotdog/</link>
-            <sparkle:version>1</sparkle:version>
-            <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>27.3</sparkle:minimumSystemVersion>
-            <sparkle:releaseNotesLink>https://tommyent.github.io/notahotdog/notes/NotAHotDog-1.0.0.md</sparkle:releaseNotesLink>
-            <enclosure url="https://github.com/tommyent/notahotdog/releases/download/v1.0.0/NotAHotDog-1.0.0.dmg" length="7556796" type="application/octet-stream" sparkle:edSignature="7oeOpCtVUKFa51zRxNRldWLFEsuNCeH/wkOWfEhKkCOUARWs7QcvjbuCZyQt4uP9geaksG6PSHZIgtXZI//qCA=="/>
+            <sparkle:version>2</sparkle:version>
+            <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <sparkle:releaseNotesLink>https://tommyent.github.io/notahotdog/notes/NotAHotDog-1.1.0.md</sparkle:releaseNotesLink>
+            <enclosure url="https://github.com/tommyent/notahotdog/releases/download/v1.1.0/NotAHotDog-1.1.0.dmg" length="7663491" type="application/octet-stream" sparkle:edSignature="cP7N5JkkMAOdnWMa8tjbQHBKZ8UBL8E4AbNH42PtEZfVRMEfABKv/MIk/O3420MEFjbyV4nZHiFJpux42NGPDw=="/>
         </item>
     </channel>
 </rss>
