@@ -8,6 +8,8 @@
 
 <p align="center">Hides the menu bar icons you don't need to see. Click the hot dog to get them back.</p>
 
+<p align="center">While icons are hidden and something is playing, a waveform sits next to the hot dog. Click it and Now Playing comes back, and the hidden icons show until you move the pointer away from the top of the screen.</p>
+
 <p align="center">
   <a href="https://github.com/tommyent/notahotdog/releases/latest"><strong>Download</strong></a> ·
   <a href="https://tommyent.github.io/notahotdog/"><strong>Website</strong></a> ·
