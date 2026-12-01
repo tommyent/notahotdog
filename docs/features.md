@@ -30,4 +30,4 @@ Index lists hidden icons with each app's name.
 
 [Permissions, privacy and limits →](guide.md)
 
-Tested on macOS 27.3. It also opens on macOS 26.7.3 but can't hide icons there.
+macOS 26.0 or later. Apple silicon. Hiding icons needs macOS 27; on macOS 26 the app opens but can't hide icons.

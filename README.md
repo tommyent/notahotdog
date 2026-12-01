@@ -37,7 +37,7 @@ Click a picture to see it full size.
 1. [Download the DMG](https://github.com/tommyent/notahotdog/releases/latest) and open it.
 2. Drag Not A Hot Dog to Applications and open it.
 
-Tested on macOS 27.3 on Apple silicon. It also opens on macOS 26.7.3 but can't hide icons there, because the menu bar feature it hides them with is new in macOS 27. Updates arrive through [Sparkle](https://sparkle-project.org). Choose **Check for Updates…** from the right-click menu.
+macOS 26.0 or later. Apple silicon. Hiding icons needs macOS 27: on macOS 26 the app opens but can't hide icons, because the menu bar feature it hides them with is new in macOS 27. Updates arrive through [Sparkle](https://sparkle-project.org). Choose **Check for Updates…** from the right-click menu.
 
 ## Docs
 
