@@ -39,7 +39,7 @@ Tested on macOS 27.3 on Apple silicon. It also opens on macOS 26.7.3 but can't h
 
 ## Docs
 
-[All features and setup](docs/features.md) · [Permissions, privacy, limits, uninstall and building](docs/guide.md) · [Release notes](docs/notes/NotAHotDog-1.0.0.md)
+[All features and setup](docs/features.md) · [Permissions, privacy, limits, uninstall and building](docs/guide.md) · [Release notes](docs/notes/NotAHotDog-1.1.0.md) · [1.0.0](docs/notes/NotAHotDog-1.0.0.md)
 
 ## Credits and licence
 
