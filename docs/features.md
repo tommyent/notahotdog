@@ -23,6 +23,11 @@ Index lists hidden icons with each app's name.
 - Right-click the hot dog and choose **Arrange Icons**. ⌘-drag the icons you don't need to the left of **Done**, then click **Done**.
 - Click the hot dog to see the hidden icons, and click one to use it.
 - While icons are hidden and something is playing, a waveform sits next to the hot dog. Click it and Now Playing comes back. The hidden icons show too, until you move the pointer away from the top of the screen.
-- Right-click the hot dog for the panel style (Shelf, Tray or Index), Launch at Login, updates and Quit.
+- Right-click the hot dog for the panel style (Shelf, Tray or Index), Launch at Login, updates and Quit. The panel's Settings button opens that same menu.
+- Hiding is per app: an app with two icons shows or hides both.
+- A hidden icon comes back into the menu bar for as long as you use it, then hides again.
+- Icons that appear while you are looking are hidden again. If control of the Mac is turned off, every icon comes back.
 
 [Permissions, privacy and limits →](guide.md)
+
+Tested on macOS 27.3. It also opens on macOS 26.7.3 but can't hide icons there.
