@@ -26,7 +26,7 @@ Index lists hidden icons with each app's name.
 - Right-click the hot dog for the panel style (Shelf, Tray or Index), Launch at Login, updates and Quit. The panel's Settings button opens that same menu.
 - Hiding is per app: an app with two icons shows or hides both.
 - A hidden icon comes back into the menu bar for as long as you use it, then hides again.
-- Icons that appear while you are looking are hidden again. If control of the Mac is turned off, every icon comes back.
+- Icons from apps that launch or relaunch, or that appear while you're looking at the hidden ones, are hidden again. If you turn off Accessibility for Not A Hot Dog, every icon comes back.
 
 [Permissions, privacy and limits →](guide.md)
 
