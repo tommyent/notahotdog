@@ -30,6 +30,8 @@ Click a picture to see it full size.
   </tr>
 </table>
 
+<p align="center">Right-click the hot dog, choose Arrange Icons, ⌘-drag icons to the left of Done, then click Done. Hiding is per app: an app with two icons shows or hides both.</p>
+
 ## Install
 
 1. [Download the DMG](https://github.com/tommyent/notahotdog/releases/latest) and open it.
